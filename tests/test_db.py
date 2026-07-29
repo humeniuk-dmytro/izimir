@@ -174,3 +174,74 @@ async def test_command_queue_is_fifo(db):
     b = await db.enqueue_command("add_group", {"link": "x"})
     assert (await db.claim_pending_command())["id"] == a
     assert (await db.claim_pending_command())["id"] == b
+
+
+async def test_command_queue_stats_counts_pending_and_running(db):
+    await db.enqueue_command("scan", {})
+    await db.enqueue_command("export", {})
+    assert await db.command_queue_stats() == {"pending": 2, "running": 0}
+    await db.claim_pending_command()
+    assert await db.command_queue_stats() == {"pending": 1, "running": 1}
+
+
+async def test_fail_running_commands_only_touches_running(db):
+    running = await db.enqueue_command("scan", {})
+    pending = await db.enqueue_command("export", {})
+    assert (await db.claim_pending_command())["id"] == running
+
+    assert await db.fail_running_commands("прервана") == 1
+    failed = await db.get_command(running)
+    assert (failed["status"], failed["result"]) == ("error", "прервана")
+    assert (await db.get_command(pending))["status"] == "pending"
+
+
+# --- worker heartbeat ----------------------------------------------------
+
+
+async def test_worker_state_is_none_before_the_bot_ever_ran(db):
+    assert await db.worker_state() is None
+
+
+async def test_worker_heartbeat_roundtrip(db):
+    await db.mark_worker_started(True)
+    state = await db.worker_state()
+    assert state["user_authorized"] == 1
+    assert state["age_seconds"] == 0
+    assert state["started_at"] and state["heartbeat_at"]
+
+    await db.touch_worker(False)
+    updated = await db.worker_state()
+    assert updated["user_authorized"] == 0
+    # touch_worker must not reset started_at
+    assert updated["started_at"] == state["started_at"]
+
+
+async def test_touch_worker_creates_the_row_if_missing(db):
+    await db.touch_worker(True)
+    assert (await db.worker_state())["user_authorized"] == 1
+
+
+# --- update_group (re-adding a group repairs it) -------------------------
+
+
+async def test_update_group_refreshes_link_and_reactivates(db):
+    await db.add_group(1, "https://t.me/old", "Old", 111)
+    await db.deactivate_group(1)
+    assert await db.update_group(1, "https://t.me/new", "New", 222) is True
+    g = (await db.list_groups())[0]
+    assert (g["group_link"], g["group_title"], g["is_active"]) == (
+        "https://t.me/new",
+        "New",
+        1,
+    )
+    assert (await db.get_active_groups())[0]["access_hash"] == 222
+
+
+async def test_update_group_keeps_known_hash_when_new_one_is_none(db):
+    await db.add_group(1, "https://t.me/a", "A", 111)
+    await db.update_group(1, "https://t.me/a", "A", None)
+    assert (await db.get_active_groups())[0]["access_hash"] == 111
+
+
+async def test_update_group_returns_false_for_unknown_group(db):
+    assert await db.update_group(999, "https://t.me/a", "A", 1) is False

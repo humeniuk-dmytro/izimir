@@ -20,7 +20,8 @@ HELP = (
     "Найдено объявлений всего: {total_found}\n"
     "Последний скан: {last_scan}\n"
     "Следующий скан: {next_scan}\n"
-    "Окно поиска: последние {scan_hours} ч\n\n"
+    "Окно поиска: последние {scan_hours} ч\n"
+    "Команд в очереди: {queue_pending}\n\n"
     "**Команды:**\n"
     "/add_group <ссылка> — добавить группу\n"
     "/remove_group <ссылка> — удалить группу\n"
@@ -41,8 +42,14 @@ NEXT_SCAN_NONE = "—"
 # --- группы --------------------------------------------------------------
 
 GROUP_ADDED = "✅ Группа добавлена (аккаунт вступил): {title}"
-GROUP_EXISTS = "ℹ️ Группа уже в списке: {title}"
+GROUP_CHANNEL_ADDED = "✅ Добавлен канал (не группа): {title}"
+GROUP_EXISTS = "ℹ️ Группа уже в списке (ссылка обновлена): {title}"
 GROUP_JOIN_FAILED = "❌ Не удалось найти или вступить в группу: {error}"
+GROUP_BAD_LINK = (
+    "❌ Это не похоже на ссылку на группу Telegram.\n"
+    "Пример: https://t.me/izmirmarket или https://t.me/+AbCdEfGhIjKl"
+)
+GROUP_NOT_A_GROUP = "❌ По ссылке найдены пользователь или бот, а не группа: {title}"
 GROUP_FLOOD = "⏳ Flood-ожидание {seconds} c, попробуйте позже."
 GROUP_REMOVED = "✅ Группа удалена, аккаунт вышел из группы."
 GROUP_NOT_FOUND = "❌ Группа не найдена в списке."
@@ -112,6 +119,19 @@ BTN_WRITE_AUTHOR = "✉ Написать автору"
 
 AUTHOR_UNKNOWN = "Неизвестно"
 AUTHOR_NO_NAME = "Без имени"
+
+# --- состояние бота / диагностика ----------------------------------------
+
+WORKER_STARTED = (
+    "🟢 Бот запущен.\nАккаунт (userbot): {account}\nКоманд в очереди: {pending}"
+)
+WORKER_ACCOUNT_OK = "авторизован"
+WORKER_ACCOUNT_MISSING = "❌ НЕ авторизован — войдите: docker compose run --rm bot"
+USER_NOT_AUTHORIZED = (
+    "❌ Аккаунт-юзербот не авторизован, команда не выполнена.\n"
+    "Войдите заново: docker compose run --rm bot"
+)
+CMD_INTERRUPTED = "⚠️ Команда прервана перезапуском бота — повторите её."
 
 # --- меню команд Telegram (slash-подсказки) ------------------------------
 

@@ -25,7 +25,14 @@ async function api(path, options = {}) {
     throw new Error("forbidden");
   }
   if (!res.ok) {
-    toast("Ошибка: " + res.status);
+    // Show the server's own message (e.g. "это не похоже на ссылку…") instead
+    // of a bare status code.
+    let detail = "";
+    try {
+      const body = (await res.json()).detail;
+      if (typeof body === "string") detail = body;
+    } catch (e) {}
+    toast(detail || "Ошибка: " + res.status);
     throw new Error("http " + res.status);
   }
   return res.json();
@@ -33,6 +40,32 @@ async function api(path, options = {}) {
 
 const esc = (s) =>
   (s || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+const fmtTime = (iso) => (iso ? esc(iso.slice(0, 16).replace("T", " ")) : "—");
+
+// --- bot liveness -------------------------------------------------------
+
+// The web process only queues commands; the bot process runs them. Render its
+// heartbeat so a dead bot is visible instead of looking like "nothing happened".
+function renderWorker(st) {
+  const w = st.worker || {};
+  const banner = document.getElementById("workerBanner");
+  if (!w.alive) {
+    banner.textContent =
+      "🔴 Бот не отвечает — команды из мини-приложения не выполняются." +
+      (w.heartbeat_at ? " Последний сигнал: " + fmtTime(w.heartbeat_at) + "." : "") +
+      " Перезапустите контейнер bot.";
+    banner.classList.add("show");
+  } else if (!w.user_authorized) {
+    banner.textContent =
+      "🟠 Аккаунт-юзербот не авторизован — группы добавляться не будут. " +
+      "Войдите: docker compose run --rm bot";
+    banner.classList.add("show");
+  } else {
+    banner.classList.remove("show");
+  }
+  return st;
+}
 
 // Open a link the Telegram way so it stays inside the app instead of bouncing
 // to Telegram Desktop. Falls back to window.open in a plain browser.
@@ -162,10 +195,13 @@ document.getElementById("grpAdd").onclick = async () => {
 
 // --- stats --------------------------------------------------------------
 
-const fmtTime = (iso) => (iso ? esc(iso.slice(0, 16).replace("T", " ")) : "—");
-
 loaders.stats = async function () {
-  const st = await api("/api/status");
+  const st = renderWorker(await api("/api/status"));
+  const w = st.worker || {};
+  const q = st.queue || { pending: 0, running: 0 };
+  const botStr = w.alive
+    ? `🟢 онлайн (${w.age_seconds} c назад)`
+    : `🔴 не отвечает${w.heartbeat_at ? " (последний сигнал " + fmtTime(w.heartbeat_at) + ")" : ""}`;
   const ls = st.last_scan;
   const lastStr = ls
     ? `${fmtTime(ls.started_at)} · найдено ${ls.messages_found} · ${esc(ls.status)}`
@@ -176,7 +212,10 @@ loaders.stats = async function () {
     <div class="item"><span>Найдено всего</span><b>${st.total_found}</b></div>
     <div class="item"><span>Последний скан</span><span class="muted">${lastStr}</span></div>
     <div class="item"><span>Следующий скан</span><span class="muted">${fmtTime(st.next_scan)}</span></div>
-    <div class="item"><span>Окно поиска</span><span class="muted">${st.scan_hours} ч</span></div>`;
+    <div class="item"><span>Окно поиска</span><span class="muted">${st.scan_hours} ч</span></div>
+    <div class="item"><span>Бот</span><span class="muted">${botStr}</span></div>
+    <div class="item"><span>Аккаунт</span><span class="muted">${w.user_authorized ? "✅ авторизован" : "❌ не авторизован"}</span></div>
+    <div class="item"><span>Очередь</span><span class="muted">${q.pending} ожидают · ${q.running} выполняется</span></div>`;
 
   const s = await api("/api/stats");
   const byGroup = (s.by_group || [])
@@ -192,12 +231,42 @@ loaders.stats = async function () {
 
 // --- scan + queue polling ----------------------------------------------
 
+const POLL_MAX = 60;
+
+// Fetch first, then decide whether to give up — the previous version returned
+// before the request, so a command nobody ever picked up ended in total silence.
 async function pollCommand(id, onDone, tries = 0) {
-  if (tries > 60) return;
-  const cmd = await api("/api/command/" + id);
+  // A dropped request must cost one attempt, not the whole poll: throwing here
+  // is an unhandled rejection at every call site and the user sees nothing.
+  let cmd;
+  try {
+    cmd = await api("/api/command/" + id);
+  } catch (e) {
+    if (tries < POLL_MAX) setTimeout(() => pollCommand(id, onDone, tries + 1), 2000);
+    return;
+  }
   if (cmd.status === "done" || cmd.status === "error") {
     toast((cmd.status === "done" ? "Готово: " : "Ошибка: ") + (cmd.result || ""));
     if (onDone) onDone();
+    return;
+  }
+  // Still untouched after ~6s? Ask whether the bot process is alive at all
+  // rather than polling silently for two minutes.
+  if (tries === 3 && cmd.status === "pending") {
+    try {
+      const st = renderWorker(await api("/api/status"));
+      if (st.worker && !st.worker.alive) {
+        toast("🔴 Бот не отвечает — команда осталась в очереди. Перезапустите контейнер bot.");
+        return;
+      }
+    } catch (e) {}
+  }
+  if (tries >= POLL_MAX) {
+    toast(
+      cmd.status === "pending"
+        ? "⏳ Бот не забрал команду. См. вкладку «Статистика»."
+        : "⏳ Команда всё ещё выполняется — загляните в чат бота."
+    );
     return;
   }
   setTimeout(() => pollCommand(id, onDone, tries + 1), 2000);
@@ -225,3 +294,5 @@ document.getElementById("resetBtn").onclick = async () => {
 // --- init ---------------------------------------------------------------
 
 loaders.leads();
+// Surface a dead bot right away, without waiting for the Статистика tab.
+api("/api/status").then(renderWorker).catch(() => {});

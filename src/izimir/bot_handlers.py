@@ -11,7 +11,7 @@ from izimir import texts
 from izimir.config import Settings
 from izimir.db import Database
 from izimir.exporter import leads_csv
-from izimir.groups import add_group_by_link, remove_group_by_link
+from izimir.groups import add_group_by_link, add_group_message, remove_group_by_link
 from izimir.scanner import is_scanning, run_scan
 from izimir.scheduler import next_scan_time
 
@@ -108,6 +108,7 @@ def register_handlers(
                 last_scan=last_info,
                 next_scan=next_info,
                 scan_hours=settings.scan_hours,
+                queue_pending=(await db.command_queue_stats())["pending"],
             ),
             parse_mode="md",
         )
@@ -117,14 +118,7 @@ def register_handlers(
     async def cmd_add_group(event):
         link = event.pattern_match.group(1).strip()
         status, detail = await add_group_by_link(user_client, db, link)
-        if status == "added":
-            await event.respond(texts.GROUP_ADDED.format(title=detail))
-        elif status == "exists":
-            await event.respond(texts.GROUP_EXISTS.format(title=detail))
-        elif status == "flood":
-            await event.respond(texts.GROUP_FLOOD.format(seconds=detail))
-        else:
-            await event.respond(texts.GROUP_JOIN_FAILED.format(error=detail))
+        await event.respond(add_group_message(status, detail))
 
     @bot_client.on(events.NewMessage(pattern=r"^/remove_group (.+)"))
     @owner_only

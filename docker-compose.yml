@@ -9,8 +9,13 @@ services:
       - DB_PATH=data/izimir.db
       - USER_SESSION=data/user_session
       - BOT_SESSION=data/bot_session
-    stdin_open: true   # needed for the first login (phone number + code)
-    tty: true
+    # Deliberately no stdin_open/tty here: with a TTY attached, a missing or
+    # expired session makes telethon block forever on an interactive phone-number
+    # prompt nobody is typing into, and the container just sits there as "Up"
+    # while the command queue is never drained. Without a TTY the bot detects
+    # that and keeps running degraded, which the Mini App can report.
+    # The interactive first login uses `docker compose run --rm bot`, which
+    # allocates its own TTY.
 
   # Mini App (FastAPI). Runs alongside the bot; shares the same SQLite (WAL).
   web:

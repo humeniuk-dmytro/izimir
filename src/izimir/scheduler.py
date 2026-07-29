@@ -8,6 +8,7 @@ from apscheduler.triggers.cron import CronTrigger
 from telethon import TelegramClient
 
 from izimir import texts
+from izimir.clients import user_authorized
 from izimir.config import Settings
 from izimir.db import Database
 from izimir.scanner import run_scan
@@ -55,6 +56,19 @@ async def run_scheduled_scan(
     ``SCAN_FAILED`` instead.
     """
     log.info("Scheduled scan starting")
+    # Without this the scan runs, every group fails to resolve, and the owner
+    # gets a green "✅ Сканирование завершено … ошибок: N" for a scan that never
+    # had a chance.
+    if not await user_authorized(user_client):
+        log.error("Scheduled scan skipped: the user account is not authorized")
+        try:
+            await bot_client.send_message(
+                settings.owner_id,
+                f"{texts.SCHEDULED_PREFIX}\n{texts.USER_NOT_AUTHORIZED}",
+            )
+        except Exception:
+            log.exception("Failed to notify owner about the unauthorized account")
+        return
     try:
         groups, checked, found, errors = await run_scan(
             user_client, bot_client, db, settings

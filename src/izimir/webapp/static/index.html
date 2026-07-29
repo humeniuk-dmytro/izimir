@@ -16,6 +16,10 @@
       </div>
     </header>
 
+    <!-- Shown when the bot process stops sending heartbeats: without it a
+         queued command just sits there and the app looks like it did nothing. -->
+    <div id="workerBanner"></div>
+
     <nav id="tabs">
       <button data-tab="leads" class="active">📢 Лиды</button>
       <button data-tab="keywords">🔑 Слова</button>

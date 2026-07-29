@@ -108,3 +108,46 @@ async def test_export_enqueues_command(db):
     cmd = await db.claim_pending_command()
     assert cmd["type"] == "export"
     assert res["command_id"] == cmd["id"]
+
+
+# --- bot liveness in /api/status -----------------------------------------
+
+
+async def test_status_reports_a_dead_worker_on_a_fresh_db(db):
+    res = await A.api_status(_=OWNER, db=db)
+    assert res["worker"]["alive"] is False
+    assert res["worker"]["heartbeat_at"] is None
+    assert res["worker"]["user_authorized"] is False
+    assert res["queue"] == {"pending": 0, "running": 0}
+
+
+async def test_status_reports_a_live_worker_after_a_heartbeat(db):
+    await db.mark_worker_started(True)
+    await db.enqueue_command("scan", {})
+    res = await A.api_status(_=OWNER, db=db)
+    assert res["worker"]["alive"] is True
+    assert res["worker"]["user_authorized"] is True
+    assert res["queue"]["pending"] == 1
+
+
+# --- link validation before queueing -------------------------------------
+
+
+async def test_add_group_rejects_a_non_telegram_link(db):
+    with pytest.raises(HTTPException) as exc:
+        await A.api_add_group(FakeReq({"link": "привет"}), _=OWNER, db=db)
+    assert exc.value.status_code == 400
+    assert await db.claim_pending_command() is None
+
+
+async def test_add_group_rejects_an_empty_link(db):
+    with pytest.raises(HTTPException):
+        await A.api_add_group(FakeReq({"link": "  "}), _=OWNER, db=db)
+
+
+async def test_add_group_enqueues_the_normalized_link(db):
+    res = await A.api_add_group(FakeReq({"link": "@izmirmarket"}), _=OWNER, db=db)
+    cmd = await db.claim_pending_command()
+    assert res["command_id"] == cmd["id"]
+    assert cmd["type"] == "add_group"
+    assert cmd["payload"]["link"] == "https://t.me/izmirmarket"

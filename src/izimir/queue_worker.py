@@ -16,13 +16,21 @@ import logging
 from telethon import TelegramClient
 
 from izimir import texts
+from izimir.clients import user_authorized
 from izimir.config import Settings
 from izimir.db import Database
 from izimir.exporter import leads_csv
-from izimir.groups import add_group_by_link, remove_group_by_link
+from izimir.groups import add_group_by_link, add_group_message, remove_group_by_link
 from izimir.scanner import run_scan
 
 log = logging.getLogger(__name__)
+
+# Heartbeat cadence; db.WORKER_STALE_SECONDS is deliberately ~3x this so a
+# loaded VPS doesn't make the Mini App flap between "online" and "down".
+HEARTBEAT_INTERVAL = 30.0
+
+# Commands that cannot run without an authorized user account.
+NEEDS_USER_CLIENT = {"scan", "add_group", "remove_group"}
 
 
 def _scan_summary(days, groups, checked, found, errors) -> str:
@@ -39,14 +47,25 @@ def _scan_summary(days, groups, checked, found, errors) -> str:
     return f"{texts.MINIAPP_ACTION}\n{body}"
 
 
-def _add_group_summary(status: str, detail: str) -> str:
-    if status == "added":
-        return texts.GROUP_ADDED.format(title=detail)
-    if status == "exists":
-        return texts.GROUP_EXISTS.format(title=detail)
-    if status == "flood":
-        return texts.GROUP_FLOOD.format(seconds=detail)
-    return texts.GROUP_JOIN_FAILED.format(error=detail)
+async def run_heartbeat(
+    user_client: TelegramClient,
+    db: Database,
+    interval: float = HEARTBEAT_INTERVAL,
+) -> None:
+    """Prove to the (separate) web process that the bot process is alive.
+
+    Runs as its own task rather than inside the worker loop: _execute blocks
+    that loop for the whole duration of a scan, which can easily exceed the
+    staleness window and make the Mini App report a healthy bot as dead.
+    """
+    while True:
+        try:
+            await db.touch_worker(await user_authorized(user_client))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Heartbeat write failed")
+        await asyncio.sleep(interval)
 
 
 async def _execute(
@@ -74,8 +93,8 @@ async def _execute(
 
     if ctype == "add_group":
         status, detail = await add_group_by_link(user_client, db, payload["link"])
-        ok = status in ("added", "exists")
-        await bot_client.send_message(owner, _add_group_summary(status, detail))
+        ok = status in ("added", "added_channel", "exists")
+        await bot_client.send_message(owner, add_group_message(status, detail))
         return ("done" if ok else "error"), f"{status}: {detail}"
 
     if ctype == "remove_group":
@@ -114,6 +133,22 @@ async def run_queue_worker(
     interval: float = 5.0,
 ) -> None:
     log.info("Command queue worker started (interval %.0fs)", interval)
+    # Inside the try: a failure here (a locked DB, say) must not kill the task
+    # while run_heartbeat keeps reporting the bot as healthy — that would
+    # recreate the very "queue silently never drains" bug this worker reports.
+    try:
+        # Commands left 'running' belong to a process that died mid-command;
+        # they would otherwise never reach a terminal status and the Mini App
+        # would poll them forever.
+        stuck = await db.fail_running_commands(texts.CMD_INTERRUPTED)
+        if stuck:
+            log.warning("Failed %d command(s) left running by a previous run", stuck)
+        await db.mark_worker_started(await user_authorized(user_client))
+    except Exception:
+        log.exception("Queue worker startup bookkeeping failed")
+
+    # The owner only needs to be told once per outage, not once per queued command.
+    warned_unauthorized = False
     while True:
         try:
             cmd = await db.claim_pending_command()
@@ -121,6 +156,18 @@ async def run_queue_worker(
                 await asyncio.sleep(interval)
                 continue
             log.info("Processing queued command #%s: %s", cmd["id"], cmd["type"])
+            if cmd["type"] in NEEDS_USER_CLIENT and not await user_authorized(
+                user_client
+            ):
+                log.error("Command #%s needs an authorized user account", cmd["id"])
+                await db.finish_command(cmd["id"], "error", texts.USER_NOT_AUTHORIZED)
+                if not warned_unauthorized:
+                    warned_unauthorized = True
+                    await bot_client.send_message(
+                        settings.owner_id, texts.USER_NOT_AUTHORIZED
+                    )
+                continue
+            warned_unauthorized = False
             try:
                 status, result = await _execute(
                     cmd, user_client, bot_client, db, settings
