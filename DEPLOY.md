@@ -86,6 +86,35 @@ the bot sets its menu button to `WEBAPP_URL`.
 - At each `SCAN_TIMES` moment the bot posts a **scheduled scan** summary to the
   owner chat, even when nothing is found (so you can see the schedule working).
 
+## Диагностика: «в мини-приложении ничего не добавляется»
+
+The Mini App only **queues** add/remove/scan commands — the **bot** container runs
+them. If that container is down or its user session expired, commands sit in the
+queue and nothing happens. Since the heartbeat was added, the app says so itself:
+a red banner and, in **📈 Статистика**, the rows `Бот`, `Аккаунт`, `Очередь`.
+The bot also messages the owner on every start with its account status.
+
+To confirm from the VPS:
+
+```bash
+docker compose ps                  # bot must be "Up", not "Restarting"/"Exited"
+docker compose logs --tail=50 bot  # look for "User client started (authorized=False)"
+sqlite3 data/izimir.db "select id,type,status,created_at from command_queue order by id desc limit 10;"
+```
+
+A pile of `pending` rows means the bot process isn't consuming the queue. If the
+account is not authorized, log in once interactively and bring everything back up:
+
+```bash
+docker compose stop bot            # IMPORTANT: never run two bot processes at once
+docker compose run --rm bot        # phone + code, wait for "Bot is running", Ctrl+C
+docker compose up -d --build       # --build matters after a git pull
+```
+
+> `docker compose run` starts an **additional** container — it does not replace the
+> running service. Two bot processes share `data/` (the same session files and
+> SQLite) and both answer every command, so always `stop bot` first.
+
 ## Operations
 
 ```bash

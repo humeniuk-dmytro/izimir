@@ -62,7 +62,20 @@ CREATE TABLE IF NOT EXISTS command_queue (
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT
 );
+
+CREATE TABLE IF NOT EXISTS worker_state (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    started_at      TEXT,
+    heartbeat_at    TEXT,
+    user_authorized INTEGER NOT NULL DEFAULT 0
+);
 """
+
+# The bot process writes a heartbeat every HEARTBEAT_INTERVAL seconds
+# (queue_worker.run_heartbeat); the web process treats anything older than this
+# as "the bot is down", which is the only way the Mini App can tell a queued
+# command from a command nobody will ever pick up.
+WORKER_STALE_SECONDS = 90
 
 
 class Database:
@@ -121,6 +134,29 @@ class Database:
             return True
         except aiosqlite.IntegrityError:
             return False
+
+    async def update_group(
+        self,
+        group_id: int,
+        group_link: str,
+        group_title: str,
+        access_hash: int | None = None,
+    ) -> bool:
+        """Refresh a group that is already in the list (re-added by the owner).
+
+        Repairs a stale link/access_hash and reactivates the group: a scan that
+        hit ChannelPrivateError flips is_active to 0 (see scanner.py), and
+        re-adding the group is exactly how the owner expects to revive it.
+        COALESCE keeps a good stored hash when the new one is unknown.
+        """
+        cur = await self.db.execute(
+            "UPDATE monitored_groups SET group_link = ?, group_title = ?, "
+            "access_hash = COALESCE(?, access_hash), is_active = 1 "
+            "WHERE group_id = ?",
+            (group_link, group_title, access_hash, group_id),
+        )
+        await self.db.commit()
+        return cur.rowcount > 0
 
     async def remove_group(self, group_id: int) -> bool:
         cur = await self.db.execute(
@@ -370,6 +406,71 @@ class Database:
             "SELECT id, type, status, result, created_at "
             "FROM command_queue WHERE id = ?",
             (command_id,),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+    async def command_queue_stats(self) -> dict:
+        """How many commands are waiting / in flight (shown in /help and the UI)."""
+        cur = await self.db.execute(
+            "SELECT status, COUNT(*) AS c FROM command_queue "
+            "WHERE status IN ('pending', 'running') GROUP BY status"
+        )
+        counts = {r["status"]: r["c"] for r in await cur.fetchall()}
+        return {
+            "pending": counts.get("pending", 0),
+            "running": counts.get("running", 0),
+        }
+
+    async def fail_running_commands(self, result: str) -> int:
+        """Fail commands left 'running' by a process that died mid-command.
+
+        Without this they never reach a terminal status and the Mini App polls
+        them forever. Deliberately fail instead of requeue: a half-executed
+        add_group may already have joined the chat.
+        """
+        cur = await self.db.execute(
+            "UPDATE command_queue SET status = 'error', result = ?, "
+            "updated_at = datetime('now') WHERE status = 'running'",
+            (result,),
+        )
+        await self.db.commit()
+        return cur.rowcount
+
+    # --- worker heartbeat ------------------------------------------------
+
+    async def mark_worker_started(self, user_authorized: bool) -> None:
+        await self.db.execute(
+            "INSERT INTO worker_state (id, started_at, heartbeat_at, user_authorized) "
+            "VALUES (1, datetime('now'), datetime('now'), ?) "
+            "ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at, "
+            "heartbeat_at = excluded.heartbeat_at, "
+            "user_authorized = excluded.user_authorized",
+            (int(user_authorized),),
+        )
+        await self.db.commit()
+
+    async def touch_worker(self, user_authorized: bool) -> None:
+        await self.db.execute(
+            "INSERT INTO worker_state (id, started_at, heartbeat_at, user_authorized) "
+            "VALUES (1, datetime('now'), datetime('now'), ?) "
+            "ON CONFLICT(id) DO UPDATE SET heartbeat_at = excluded.heartbeat_at, "
+            "user_authorized = excluded.user_authorized",
+            (int(user_authorized),),
+        )
+        await self.db.commit()
+
+    async def worker_state(self) -> dict | None:
+        """Last known state of the bot process, or None if it never ran.
+
+        age_seconds is computed in SQL: the bot and the web process run in
+        separate containers, so comparing SQLite's 'now' to a Python clock
+        would drift.
+        """
+        cur = await self.db.execute(
+            "SELECT started_at, heartbeat_at, user_authorized, "
+            "CAST((julianday('now') - julianday(heartbeat_at)) * 86400 AS INTEGER) "
+            "AS age_seconds FROM worker_state WHERE id = 1"
         )
         row = await cur.fetchone()
         return dict(row) if row else None

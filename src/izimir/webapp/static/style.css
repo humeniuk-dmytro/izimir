@@ -30,6 +30,18 @@ header {
 }
 header h1 { font-size: 18px; margin: 0; }
 
+#workerBanner { display: none; }
+#workerBanner.show {
+  display: block;
+  margin: 0 8px 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #5a1b1b;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
 nav#tabs {
   display: flex;
   gap: 4px;

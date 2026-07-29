@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 
 from izimir import texts
 from izimir.config import load_settings
-from izimir.db import Database
+from izimir.db import WORKER_STALE_SECONDS, Database
+from izimir.links import normalize_group_link
 from izimir.scheduler import next_scan_time
 from izimir.webapp.auth import owner_from_init_data
 
@@ -87,6 +88,10 @@ async def api_stats(_: dict = Depends(require_owner), db: Database = Depends(get
 async def api_status(_: dict = Depends(require_owner), db: Database = Depends(get_db)):
     """Owner status (mirrors /help): counts and scan schedule."""
     nxt = next_scan_time(settings.scan_times, settings.timezone)
+    # Liveness of the bot process: the web process can only enqueue commands,
+    # so without this the UI cannot tell "queued" from "nobody will ever run it".
+    worker = await db.worker_state()
+    age = worker["age_seconds"] if worker else None
     return {
         "groups": await db.group_count(),
         "keywords": await db.keyword_count(),
@@ -94,6 +99,14 @@ async def api_status(_: dict = Depends(require_owner), db: Database = Depends(ge
         "last_scan": await db.last_scan(),
         "next_scan": nxt.isoformat() if nxt else None,
         "scan_hours": settings.scan_hours,
+        "worker": {
+            "alive": age is not None and age <= WORKER_STALE_SECONDS,
+            "started_at": worker["started_at"] if worker else None,
+            "heartbeat_at": worker["heartbeat_at"] if worker else None,
+            "age_seconds": age,
+            "user_authorized": bool(worker["user_authorized"]) if worker else False,
+        },
+        "queue": await db.command_queue_stats(),
     }
 
 
@@ -149,9 +162,12 @@ async def api_add_group(
     db: Database = Depends(get_db),
 ):
     body = await request.json()
-    link = (body.get("link") or "").strip()
-    if not link:
-        raise HTTPException(status_code=400, detail="empty link")
+    # Reject a bad link here rather than queueing it: the bot may be minutes
+    # away (or down), and the owner deserves the error while still looking at
+    # the input field.
+    link = normalize_group_link(body.get("link") or "")
+    if link is None:
+        raise HTTPException(status_code=400, detail=texts.GROUP_BAD_LINK)
     return {"command_id": await db.enqueue_command("add_group", {"link": link})}
 
 

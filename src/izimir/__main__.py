@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from izimir import texts
 from izimir.config import load_settings
-from izimir.clients import make_user_client, make_bot_client
+from izimir.clients import make_user_client, make_bot_client, user_authorized
 from izimir.db import Database
 from izimir.bot_handlers import register_handlers, set_bot_commands, set_menu_button
-from izimir.queue_worker import run_queue_worker
+from izimir.queue_worker import run_heartbeat, run_queue_worker
 from izimir.scheduler import setup_scheduler
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -68,8 +70,23 @@ async def main() -> None:
     user_client = make_user_client(settings)
     bot_client = make_bot_client(settings)
 
-    await user_client.start()
-    log.info("User client started")
+    # Don't call start() blindly: without a valid session it prompts for a
+    # phone number on stdin, and under `docker compose up -d` (no TTY — see
+    # docker-compose.yml) that would hang or EOF with nothing responding.
+    # Running degraded is far more diagnosable: /help still answers and the
+    # Mini App shows "аккаунт не авторизован".
+    await user_client.connect()
+    authorized = await user_authorized(user_client)
+    if not authorized:
+        if sys.stdin is not None and sys.stdin.isatty():
+            await user_client.start()
+            authorized = await user_authorized(user_client)
+        else:
+            log.error(
+                "User account is NOT authorized and there is no TTY to log in. "
+                "Run: docker compose run --rm bot"
+            )
+    log.info("User client started (authorized=%s)", authorized)
 
     await bot_client.start(bot_token=settings.bot_token)
     log.info("Bot client started")
@@ -78,6 +95,24 @@ async def main() -> None:
     await set_bot_commands(bot_client)
     log.info("Bot handlers registered, command menu set")
 
+    # Tell the owner the bot is up (and whether the user account survived the
+    # restart) — after a rebuild this is the fastest way to see what happened.
+    try:
+        queue = await db.command_queue_stats()
+        await bot_client.send_message(
+            settings.owner_id,
+            texts.WORKER_STARTED.format(
+                account=(
+                    texts.WORKER_ACCOUNT_OK
+                    if authorized
+                    else texts.WORKER_ACCOUNT_MISSING
+                ),
+                pending=queue["pending"],
+            ),
+        )
+    except Exception:
+        log.warning("Could not send the startup notice to the owner", exc_info=True)
+
     scheduler = setup_scheduler(user_client, bot_client, db, settings)
     scheduler.start()
     log.info("Scheduler started with scan times: %s", settings.scan_times)
@@ -85,6 +120,21 @@ async def main() -> None:
     worker_task = asyncio.create_task(
         run_queue_worker(user_client, bot_client, db, settings)
     )
+    heartbeat_task = asyncio.create_task(run_heartbeat(user_client, db))
+
+    def _worker_died(task: asyncio.Task) -> None:
+        """Stop the heartbeat if the worker loop ever dies.
+
+        Otherwise the Mini App would keep showing a green bot while nothing
+        drains the queue — the exact silent failure this all exists to expose.
+        """
+        if task.cancelled():
+            return
+        log.error("Command queue worker stopped", exc_info=task.exception())
+        heartbeat_task.cancel()
+
+    worker_task.add_done_callback(_worker_died)
+
     if settings.webapp_url:
         await set_menu_button(bot_client, settings.webapp_url)
         log.info("Mini App menu button set: %s", settings.webapp_url)
@@ -93,7 +143,10 @@ async def main() -> None:
     try:
         await bot_client.run_until_disconnected()
     finally:
+        heartbeat_task.cancel()
         worker_task.cancel()
+        # Await them so a heartbeat write isn't torn down mid-commit.
+        await asyncio.gather(heartbeat_task, worker_task, return_exceptions=True)
         scheduler.shutdown(wait=False)
         await db.close()
         log.info("Shutdown complete")

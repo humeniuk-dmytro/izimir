@@ -31,13 +31,21 @@ class FakeBot:
         self.msgs.append((owner, text))
 
 
+class FakeUserClient:
+    def __init__(self, authorized=True):
+        self._authorized = authorized
+
+    async def is_user_authorized(self):
+        return self._authorized
+
+
 async def test_scheduled_scan_reports_even_when_nothing_found(db, monkeypatch):
     async def fake_scan(uc, bc, d, s, hours_override=None):
         return (2, 10, 0, 0)
 
     monkeypatch.setattr(S, "run_scan", fake_scan)
     bot = FakeBot()
-    await S.run_scheduled_scan(None, bot, db, make_settings())
+    await S.run_scheduled_scan(FakeUserClient(), bot, db, make_settings())
 
     assert bot.msgs, "owner must be notified even with 0 found"
     owner, text = bot.msgs[0]
@@ -53,7 +61,7 @@ async def test_scheduled_scan_reports_found(db, monkeypatch):
 
     monkeypatch.setattr(S, "run_scan", fake_scan)
     bot = FakeBot()
-    await S.run_scheduled_scan(None, bot, db, make_settings())
+    await S.run_scheduled_scan(FakeUserClient(), bot, db, make_settings())
 
     text = bot.msgs[0][1]
     assert texts.SCHEDULED_PREFIX in text
@@ -67,6 +75,27 @@ async def test_scheduled_scan_notifies_owner_on_failure(db, monkeypatch):
 
     monkeypatch.setattr(S, "run_scan", boom)
     bot = FakeBot()
-    await S.run_scheduled_scan(None, bot, db, make_settings())
+    await S.run_scheduled_scan(FakeUserClient(), bot, db, make_settings())
 
     assert bot.msgs[0][1] == texts.SCAN_FAILED
+
+
+async def test_scheduled_scan_is_skipped_when_the_account_is_not_authorized(
+    db, monkeypatch
+):
+    """A scan with a dead session would report "✅ … ошибок: N" — say why instead."""
+    ran = False
+
+    async def fake_scan(uc, bc, d, s, hours_override=None):
+        nonlocal ran
+        ran = True
+        return (2, 10, 0, 0)
+
+    monkeypatch.setattr(S, "run_scan", fake_scan)
+    bot = FakeBot()
+    await S.run_scheduled_scan(
+        FakeUserClient(authorized=False), bot, db, make_settings()
+    )
+
+    assert ran is False
+    assert texts.USER_NOT_AUTHORIZED in bot.msgs[0][1]
