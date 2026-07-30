@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 from telethon import TelegramClient
@@ -11,23 +13,31 @@ from telethon.tl.types import Channel, InputPeerChannel
 from izimir.config import Settings
 from izimir.db import Database
 from izimir.formatter import format_found_message, lead_fields
-from izimir.normalize import fold, stem_key
+from izimir.normalize import fold, stem_key, stem_pattern
 
 log = logging.getLogger(__name__)
 
 _scan_lock = asyncio.Lock()
 
-__all__ = ["fold", "stem_key", "text_matches", "is_scanning", "run_scan"]
+__all__ = [
+    "fold",
+    "stem_key",
+    "stem_pattern",
+    "text_matches",
+    "is_scanning",
+    "run_scan",
+]
 
 
-def text_matches(text: str, keyword_stems: list[str]) -> bool:
-    """True if folded *text* contains any of the *keyword_stems*.
+def text_matches(text: str, keyword_patterns: Sequence[re.Pattern[str]]) -> bool:
+    """True if folded *text* has a word starting with any keyword stem.
 
-    Stems come from :func:`stem_key`, so inflected forms match too
-    («квартира» key finds «квартиру»).
+    Patterns come from :func:`stem_pattern`, so inflected forms match too
+    («квартира» key finds «квартиру») while a stem buried inside an unrelated
+    word does not («Жильё» must not fire on «обнаружила»).
     """
     folded = fold(text)
-    return any(stem in folded for stem in keyword_stems)
+    return any(pattern.search(folded) for pattern in keyword_patterns)
 
 
 def is_scanning() -> bool:
@@ -98,7 +108,7 @@ async def run_scan(
             )
             return 0, 0, 0, 0
 
-        keyword_stems = [stem_key(kw) for kw in keywords]
+        keyword_patterns = [stem_pattern(kw) for kw in keywords]
         window_hours = (
             hours_override if hours_override is not None else settings.scan_hours
         )
@@ -133,7 +143,7 @@ async def run_scan(
                         if not msg.text:
                             continue
 
-                        if not text_matches(msg.text, keyword_stems):
+                        if not text_matches(msg.text, keyword_patterns):
                             continue
 
                         if await db.is_processed(msg.id, group_id):

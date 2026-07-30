@@ -7,6 +7,7 @@ ASCII, so it cannot dedupe Cyrillic/Turkish keywords by case).
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 import snowballstemmer
@@ -50,3 +51,22 @@ def stem_key(keyword: str) -> str:
     if _is_cyrillic(keyword):
         return _RU_STEMMER.stemWord(folded) or folded
     return folded
+
+
+def stem_pattern(keyword: str) -> re.Pattern[str]:
+    """Compile a keyword into a matcher anchored to the start of a word.
+
+    A stem is a *prefix* of every inflected form, so it may only be looked for
+    at a word start. Searching it as a bare substring is what made «Жильё»
+    (stem ``жил``) match «обнару**жил**а» — and with it «поло**жил**»,
+    «предло**жил**», «слу**жил**», «одол**жил**»: a huge class of Russian
+    past-tense verbs that flooded the results with unrelated listings.
+
+    Anchoring keeps every real form: «жильё», «жилья», «жилой», «квартиру»,
+    «сниму», «kiralıktır» all start with their stem.
+    """
+    stem = stem_key(keyword)
+    # A lookbehind only makes sense for stems that begin with a word
+    # character; a keyword like "+90" has no word start to anchor to.
+    boundary = r"(?<!\w)" if stem[:1].isalnum() or stem[:1] == "_" else ""
+    return re.compile(boundary + re.escape(stem))
