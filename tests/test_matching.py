@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from izimir.normalize import fold, stem_key
+from izimir.normalize import fold, stem_pattern
 from izimir.scanner import text_matches
 
 CARTIER = (
@@ -21,9 +21,9 @@ CARTIER = (
 )
 
 
-def _keys(*keywords: str) -> list[str]:
-    """As in run_scan: keys are passed through stem_key."""
-    return [stem_key(k) for k in keywords]
+def _keys(*keywords: str):
+    """As in run_scan: keys are compiled through stem_pattern."""
+    return [stem_pattern(k) for k in keywords]
 
 
 # --- basic normalization -------------------------------------------------
@@ -77,6 +77,55 @@ def test_rent_keyword_inflections():
 def test_distinct_roots_do_not_collide():
     # "продажа" must not catch "велосипед" and the like
     assert not text_matches("куплю велосипед", _keys("продажа"))
+
+
+# --- a stem must start a word, not hide inside one ------------------------
+
+# Reported from production: with «Жильё» in the list (stem "жил") the scan
+# forwarded furniture ads, because "жил" sits inside «обнаружила». Russian
+# past-tense verbs in -жил make this an enormous class of false positives.
+IKEA_AD = (
+    "Продам шкаф ИКЕА\nВысота 2300мм, длина 1500\nВ использовании год\n"
+    "Никаких повреждений не обнаружила\nЦена 13.500 лир\nЗабирать Газемир"
+)
+
+
+def test_zhilyo_does_not_match_furniture_ad():
+    assert not text_matches(IKEA_AD, _keys("Жильё"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "не обнаружила повреждений",
+        "положил в коробку",
+        "могу предложить дешевле",
+        "служил в армии",
+        "одолжил другу",
+    ],
+)
+def test_stem_inside_a_word_never_matches(text):
+    assert not text_matches(text, _keys("Жильё"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "сдаётся жильё в центре",
+        "ищу жилье недорого",
+        "помогу с жильём",
+        "жилой комплекс, 2+1",
+        "аренда жилья на год",
+    ],
+)
+def test_real_word_forms_still_match(text):
+    assert text_matches(text, _keys("Жильё"))
+
+
+def test_stem_matches_after_punctuation_and_hashtags():
+    assert text_matches("#жильё Измир", _keys("Жильё"))
+    assert text_matches("(сниму) 1+1", _keys("Сниму"))
+    assert text_matches("срочно!Квартира", _keys("Квартира"))
 
 
 # --- Turkish case (the real B-TR bug) ------------------------------------
