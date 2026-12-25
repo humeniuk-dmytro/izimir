@@ -7,10 +7,10 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from izimir import texts
-from izimir.config import load_settings
-from izimir.clients import make_user_client, make_bot_client, user_authorized
-from izimir.db import Database
 from izimir.bot_handlers import register_handlers, set_bot_commands, set_menu_button
+from izimir.clients import make_bot_client, make_user_client, user_authorized
+from izimir.config import load_settings
+from izimir.db import Database
 from izimir.queue_worker import run_heartbeat, run_queue_worker
 from izimir.scheduler import setup_scheduler
 

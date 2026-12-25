@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from telethon.tl.types import Message, Channel, User
 from telethon.tl.custom import Button
+from telethon.tl.types import Channel, Message, User
 
 from izimir import texts
 
