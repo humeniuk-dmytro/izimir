@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from telethon import TelegramClient
 from telethon.errors import ChannelPrivateError, FloodWaitError
@@ -96,7 +96,7 @@ async def run_scan(
         return 0, 0, 0, 0
 
     async with _scan_lock:
-        now_str = datetime.now(timezone.utc).isoformat()
+        now_str = datetime.now(UTC).isoformat()
         scan_id = await db.start_scan(now_str)
 
         groups = await db.get_active_groups()
@@ -104,7 +104,7 @@ async def run_scan(
 
         if not groups or not keywords:
             await db.finish_scan(
-                scan_id, datetime.now(timezone.utc).isoformat(), 0, 0, "ok"
+                scan_id, datetime.now(UTC).isoformat(), 0, 0, "ok"
             )
             return 0, 0, 0, 0
 
@@ -112,7 +112,7 @@ async def run_scan(
         window_hours = (
             hours_override if hours_override is not None else settings.scan_hours
         )
-        since = datetime.now(timezone.utc) - timedelta(hours=window_hours)
+        since = datetime.now(UTC) - timedelta(hours=window_hours)
 
         groups_scanned = 0
         messages_checked = 0
@@ -221,7 +221,7 @@ async def run_scan(
             log.exception("Scan failed")
             await db.finish_scan(
                 scan_id,
-                datetime.now(timezone.utc).isoformat(),
+                datetime.now(UTC).isoformat(),
                 groups_scanned,
                 found,
                 "error",
@@ -234,7 +234,7 @@ async def run_scan(
 
         await db.finish_scan(
             scan_id,
-            datetime.now(timezone.utc).isoformat(),
+            datetime.now(UTC).isoformat(),
             groups_scanned,
             found,
             "ok",

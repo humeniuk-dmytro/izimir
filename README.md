@@ -1,5 +1,9 @@
 # 🏠 Izimir — Telegram Real Estate Monitor
 
+[![CI](https://github.com/humeniuk-dmytro/izimir/actions/workflows/ci.yml/badge.svg)](https://github.com/humeniuk-dmytro/izimir/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+
 > **Freelance project** · Built for a private real estate agent working in İzmir, Turkey
 
 A Telegram **userbot** that monitors a curated list of Telegram groups for real estate
@@ -121,6 +125,7 @@ Run locally: `uv run python -m izimir.webapp` (serves on `:8000`).
 uv run pytest -q
 ```
 
+164 tests, no network or Telegram account needed; CI also lints the code and builds the Docker image.
 Covers matching/stemming (RU/UA/TR), the scan window & dedup, lead persistence & stats,
 the formatter, and command parsing/menu.
 

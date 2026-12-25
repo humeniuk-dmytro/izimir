@@ -33,7 +33,7 @@ class FakeMessage:
     def __init__(self, id, text, minutes_ago=1):
         self.id = id
         self.text = text
-        self.date = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes_ago)
+        self.date = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=minutes_ago)
         self.sender = User(id=900 + id, first_name="Author", username=f"author{id}")
 
 

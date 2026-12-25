@@ -9,7 +9,7 @@ from telethon.tl.types import User
 from izimir import texts
 from izimir.formatter import format_found_message
 
-DATE = dt.datetime(2026, 5, 9, 10, 28, tzinfo=dt.timezone.utc)
+DATE = dt.datetime(2026, 5, 9, 10, 28, tzinfo=dt.UTC)
 
 
 class FakeMsg:
